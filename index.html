@@ -464,6 +464,22 @@
   </div>
 </div>
 
+<!-- Season summary modal (admin) -->
+<div id="seasonSummaryModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:200;align-items:flex-start;justify-content:center;overflow-y:auto;padding:16px 0;">
+  <div style="background:var(--white);border-radius:16px;padding:20px;max-width:480px;width:92%;margin:auto;">
+    <h3 style="font-family:'Bebas Neue',sans-serif;font-size:22px;color:var(--crimson);margin-bottom:4px;">Season Summary</h3>
+    <p style="font-size:12px;color:var(--grey-600);margin-bottom:10px;">Check it over and edit anything you like, then share or copy.</p>
+    <div id="seasonSummaryWarnings" style="display:none;font-size:12px;line-height:1.5;color:var(--red);background:rgba(220,38,38,0.06);border-radius:8px;padding:10px 12px;margin-bottom:10px;"></div>
+    <textarea id="seasonSummaryText" rows="18" style="width:100%;padding:10px 12px;border:1.5px solid var(--grey-200);border-radius:8px;font-size:13px;line-height:1.5;font-family:'Inter',sans-serif;outline:none;resize:vertical;"></textarea>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+      <button class="btn" onclick="shareSeasonSummary()">Share</button>
+      <button class="btn" style="background:var(--grey-200);color:var(--ink);" onclick="copySeasonSummary()">Copy</button>
+      <button class="btn" style="background:var(--grey-200);color:var(--ink);" onclick="openSeasonSummary()">Regenerate</button>
+      <button style="background:none;border:1.5px solid var(--grey-200);border-radius:8px;padding:10px 16px;font-size:13px;font-weight:600;color:var(--grey-600);cursor:pointer;font-family:Inter,sans-serif;margin-left:auto;" onclick="document.getElementById('seasonSummaryModal').style.display='none'">Close</button>
+    </div>
+  </div>
+</div>
+
 <!-- Player detail popup (Squad tab) -->
 <div id="playerDetailModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:200;align-items:center;justify-content:center;" onclick="if(event.target===this) this.style.display='none'">
   <div style="background:var(--white);border-radius:16px;padding:24px;max-width:320px;width:90%;text-align:center;margin:auto;">
@@ -1030,6 +1046,12 @@ async function renderAdminContent(email) {
         </div>
         <button class="btn" onclick="addSquadPlayer()">Add Player</button>
       </div>
+    </div>
+
+    <div class="section" style="border-top: 1px solid var(--grey-200); padding-top: 16px; margin-top: 8px;">
+      <h3 style="margin:0 0 8px;font-family:'Bebas Neue',sans-serif;font-size:18px;letter-spacing:1px;color:var(--crimson);">Season Summary</h3>
+      <p style="font-size:13px;color:var(--grey-600);margin-bottom:14px;">Builds a ready-to-send round-up of the season so far from your published results: record, goals, scorers, Player of the Match and squad. You can edit it before sharing.</p>
+      <button class="btn" onclick="openSeasonSummary()">${icon('ball')} Generate Season Summary</button>
     </div>
 
     <div class="section" style="border-top: 1px solid var(--grey-200); padding-top: 16px; margin-top: 8px;">
@@ -2025,6 +2047,238 @@ function exportStatsCSV() {
 }
 
 // ── Admin: season data export ────────────────────────────────────────────
+// ── Season summary ──────────────────────────────────────────────────────────
+// Builds a WhatsApp-ready season round-up from published results only. All
+// numbers come straight from the data; the wording around them is templated,
+// so the admin can edit the text before sending.
+const NUM_WORDS = ['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen','twenty'];
+function numWord(n, cap) {
+  const w = (n >= 0 && n <= 20) ? NUM_WORDS[n] : String(n);
+  return cap ? w.charAt(0).toUpperCase() + w.slice(1) : w;
+}
+function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+function listJoin(items) {
+  if (items.length <= 1) return items.join('');
+  return items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1];
+}
+
+function buildSeasonSummary() {
+  const teamName = teamConfig.team_name || 'Fareham Knights';
+  const playedFixtures = fixtures
+    .filter(f => results[f.id] && results[f.id].published === true)
+    .sort((a, b) => (a.kickoff_time || a.date).localeCompare(b.kickoff_time || b.date));
+  const n = playedFixtures.length;
+  if (n === 0) return null;
+
+  let w = 0, d = 0, l = 0, gf = 0, ga = 0, cleanSheets = 0, narrowWins = 0;
+  let biggest = null;
+  const story = { comebackWins: 0, leadsLost: 0, drawsAfterLeading: 0, drawsFromBehind: 0, noSnaps: 0 };
+
+  playedFixtures.forEach(f => {
+    const r = results[f.id];
+    gf += r.knights; ga += r.opponent;
+    if (r.opponent === 0) cleanSheets++;
+    const won = r.knights > r.opponent, drew = r.knights === r.opponent, lost = r.knights < r.opponent;
+    if (won) {
+      w++;
+      const margin = r.knights - r.opponent;
+      if (margin === 1) narrowWins++;
+      if (!biggest || margin > biggest.margin || (margin === biggest.margin && r.knights > biggest.gf)) {
+        biggest = { margin, gf: r.knights, ga: r.opponent, opp: f.opponent };
+      }
+    } else if (drew) d++; else l++;
+
+    const snaps = snapshots[f.id] || [];
+    if (snaps.length === 0) story.noSnaps++;
+    let everBehind = false, everAhead = false;
+    snaps.forEach(sn => { if (sn.k < sn.o) everBehind = true; if (sn.k > sn.o) everAhead = true; });
+    if (won && everBehind) story.comebackWins++;
+    if (lost && everAhead) story.leadsLost++;
+    if (drew && everAhead) story.drawsAfterLeading++;
+    if (drew && everBehind && !everAhead) story.drawsFromBehind++;
+  });
+
+  const points = w * 3 + d, maxPoints = n * 3, ratio = points / maxPoints;
+  const gd = gf - ga;
+  const avg = (gf / n).toFixed(1);
+
+  // Scorers (own goals are counted for the team total but not as a player)
+  const goalsBy = {};
+  let scorerTotal = 0, ownGoals = 0;
+  playedFixtures.forEach(f => (goalScorers[f.id] || []).forEach(sc => {
+    scorerTotal += sc.goals;
+    if (sc.player === 'Own Goal') ownGoals += sc.goals;
+    else goalsBy[sc.player] = (goalsBy[sc.player] || 0) + sc.goals;
+  }));
+  const scorers = Object.entries(goalsBy).filter(e => e[1] > 0)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
+  // Player of the Match
+  const potmBy = {};
+  playedFixtures.forEach(f => { const p = results[f.id].potm; if (p) potmBy[p] = (potmBy[p] || 0) + 1; });
+  const potmList = Object.entries(potmBy).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
+  // Appearances (same rule as the Player Stats tab)
+  const stats = computeSquadStats();
+  const statsByName = {};
+  stats.forEach(st => { statsByName[st.name] = st; });
+  const involved = stats.filter(st => st.played > 0).length;
+  const inAll = stats.filter(st => st.played === n).length;
+
+  const dateStr = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }).toUpperCase();
+  const out = [];
+  out.push('⚽ ' + teamName.toUpperCase() + ' – SEASON SO FAR (' + dateStr + ')');
+  out.push('');
+  const opener = ratio >= 0.7 ? 'A really positive start to the season for ' + teamName + '!'
+    : ratio >= 0.45 ? 'A solid start to the season for ' + teamName + '.'
+    : 'A season of building for ' + teamName + ', with plenty to learn from so far.';
+  out.push(opener + ' Here’s how things stand after ' + (n === 1 ? 'our first game' : 'our first ' + n + ' games') + '.');
+  out.push('');
+
+  out.push('🏆 THE LEAGUE RECORD');
+  out.push('');
+  out.push('* Played: ' + n);
+  out.push('* Won: ' + w);
+  out.push('* Drawn: ' + d);
+  out.push('* Lost: ' + l);
+  out.push('* Goals scored: ' + gf);
+  out.push('* Goals conceded: ' + ga);
+  out.push('* Goal difference: ' + (gd > 0 ? '+' + gd : String(gd)));
+  if (cleanSheets > 0) out.push('* Clean sheets: ' + cleanSheets);
+  out.push('');
+  out.push('That’s ' + points + ' points from a possible ' + maxPoints + '!');
+  out.push('');
+
+  out.push('🔥 GOALSCORING');
+  out.push('We’ve scored ' + plural(gf, 'goal', 'goals') + ' in ' + plural(n, 'game', 'games') + ', averaging ' + avg + ' goals per match.');
+  if (biggest) {
+    const adj = biggest.margin >= 4 ? 'fantastic' : biggest.margin >= 3 ? 'great' : 'best';
+    out.push('');
+    out.push('Our biggest win so far was the ' + adj + ' ' + biggest.gf + '-' + biggest.ga + ' victory over ' + biggest.opp + '.');
+  }
+  const storyLines = [];
+  if (story.comebackWins) storyLines.push('* ' + plural(story.comebackWins, 'comeback win', 'comeback wins') + ' from losing positions.');
+  if (story.leadsLost) storyLines.push('* ' + plural(story.leadsLost, 'defeat', 'defeats') + ' after throwing away a lead.');
+  if (story.drawsAfterLeading) storyLines.push('* ' + plural(story.drawsAfterLeading, 'draw', 'draws') + ' after initially taking the lead.');
+  if (story.drawsFromBehind) storyLines.push('* ' + plural(story.drawsFromBehind, 'draw', 'draws') + ' after coming from behind.');
+  if (storyLines.length) {
+    out.push('');
+    out.push(story.comebackWins ? 'We’ve also shown plenty of character, recording:' : 'How our games have played out:');
+    out.push('');
+    storyLines.forEach(x => out.push(x));
+  }
+  out.push('');
+
+  if (scorers.length) {
+    out.push('⚽  SCORERS');
+    out.push('');
+    scorers.forEach((sc, i) => out.push((i + 1) + '. ' + sc[0] + ' – ' + plural(sc[1], 'goal', 'goals')));
+    if (ownGoals) out.push('Plus ' + plural(ownGoals, 'own goal', 'own goals') + ' from the opposition.');
+    out.push('');
+    const top = scorers[0][1];
+    const tops = scorers.filter(sc => sc[1] === top);
+    if (tops.length === 1) {
+      const st = statsByName[tops[0][0]];
+      const apps = st && st.played > 0 ? ' in ' + (st.played < n ? 'just ' : '') + plural(st.played, 'appearance', 'appearances') : '';
+      out.push(tops[0][0] + ' is leading the way with ' + plural(top, 'goal', 'goals') + apps + '.' +
+        (scorers[1] && scorers[1][1] >= 3 && scorers[1][1] * 2 >= top ? ' ' + scorers[1][0] + ' is also having a great season with ' + scorers[1][1] + '.' : ''));
+    } else {
+      out.push(listJoin(tops.map(t => t[0])) + ' share the lead with ' + plural(top, 'goal', 'goals') + ' each.');
+    }
+    out.push('');
+  }
+
+  if (potmList.length) {
+    out.push('👏 PLAYERS’ PLAYER OF THE MATCH');
+    out.push('');
+    potmList.forEach(pm => out.push('* ' + pm[0] + ' – ' + pm[1]));
+    out.push('');
+    const awards = potmList.reduce((a, pm) => a + pm[1], 0);
+    if (potmList.length >= 4) out.push('A nice spread of recognition across the squad.');
+    else if (potmList[0][1] * 2.5 >= awards && awards >= 4) out.push(potmList[0][0] + ' has been picking up the awards.');
+    if (potmList.length >= 4 || (potmList[0][1] * 2.5 >= awards && awards >= 4)) out.push('');
+  }
+
+  if (involved > 0) {
+    out.push('💪 THE SQUAD');
+    out.push('We’ve had ' + involved + ' players involved this season' +
+      (inAll > 0 ? ', with ' + numWord(inAll) + (inAll === 1 ? ' player' : ' players') + ' featuring in all ' + n + ' matches. Great consistency and commitment from the boys.' : '.'));
+    out.push('');
+  }
+
+  out.push('📊 THE BIG PICTURE');
+  out.push('');
+  if (w > 0) {
+    const adj = ratio >= 0.7 ? 'an excellent' : ratio >= 0.5 ? 'a good' : 'a solid';
+    out.push(numWord(w, true) + (w === 1 ? ' win' : ' wins') + ' from ' + numWord(n) + ' is ' + adj + ' return. ');
+  } else {
+    out.push('We’re still looking for our first win, but there’s plenty to build on.');
+  }
+  const can = [];
+  if (gf / n >= 2) can.push('score goals');
+  if (narrowWins > 0) can.push('win tight games');
+  if (story.comebackWins > 0) can.push('come from behind when needed');
+  if (can.length) out[out.length - 1] = (out[out.length - 1] + 'We’ve demonstrated that we can ' + listJoin(can) + '.').trim();
+  out.push('');
+  const work = [];
+  if (story.leadsLost > 0) work.push('holding onto leads');
+  if (ga / n >= 2) work.push('tightening up at the back');
+  out.push(work.length
+    ? 'There are still things to work on, particularly ' + listJoin(work) + ', but there’s plenty to be pleased about.'
+    : 'There’s plenty to be pleased about.');
+  out.push('');
+  out.push('Keep working hard, keep enjoying our football and let’s see how far we can take this! 💙⚽');
+
+  // Things the admin should double-check before sending (not part of the text)
+  const warnings = [];
+  if (scorerTotal !== gf) warnings.push('Scorers add up to ' + scorerTotal + ' but goals scored is ' + gf + '. Some results may be missing a scorer, so the scorer list could be short.');
+  const squadNames = new Set(squad.map(p => p.name));
+  const missing = [...new Set([...Object.keys(goalsBy), ...Object.keys(potmBy)])].filter(nm => !squadNames.has(nm));
+  if (missing.length) warnings.push(listJoin(missing) + (missing.length === 1 ? ' is' : ' are') + ' not in the active squad, so the squad numbers may be low.');
+  if (story.noSnaps > 0) warnings.push(story.noSnaps + ' of ' + n + ' games have no recorded live or half-time score, so the comeback and lead figures may be undercounted.');
+
+  return { text: out.join('\n').replace(/[ \t]+$/gm, ''), warnings };
+}
+
+function openSeasonSummary() {
+  const built = buildSeasonSummary();
+  if (!built) { showToast('No published results yet', true); return; }
+  document.getElementById('seasonSummaryText').value = built.text;
+  const wEl = document.getElementById('seasonSummaryWarnings');
+  wEl.innerHTML = '';
+  if (built.warnings.length) {
+    wEl.appendChild(document.createTextNode('Check before sending:'));
+    built.warnings.forEach(wm => {
+      const div = document.createElement('div');
+      div.textContent = wm;
+      wEl.appendChild(div);
+    });
+    wEl.style.display = 'block';
+  } else {
+    wEl.style.display = 'none';
+  }
+  document.getElementById('seasonSummaryModal').style.display = 'flex';
+}
+
+async function shareSeasonSummary() {
+  const text = document.getElementById('seasonSummaryText').value.trim();
+  if (!text) return;
+  if (navigator.share) {
+    try { await navigator.share({ text }); } catch (e) {}
+  } else {
+    copySeasonSummary();
+  }
+}
+
+async function copySeasonSummary() {
+  const text = document.getElementById('seasonSummaryText').value.trim();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast('Summary copied');
+  } catch (e) { showToast('Could not copy', true); }
+}
+
 function exportSeasonCSV() {
   const teamName = (teamConfig.team_name || 'Knights').replace(/\s+/g, '_');
   const date = new Date().toISOString().slice(0, 10);
