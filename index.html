@@ -2823,10 +2823,30 @@ async function addSquadPlayer() {
   if (shirtRaw !== '' && (isNaN(shirt_number) || shirt_number < 1)) { showToast('Enter a valid shirt number', true); return; }
 
   try {
-    await sbFetch('knights_squad', {
+    const created = await sbFetch('knights_squad', {
       method: 'POST',
       body: JSON.stringify([{ name, shirt_number }])
     });
+
+    // Appearances count a missing attendance record as "played", so a brand
+    // new player would otherwise be credited with every game already played.
+    // Mark him as not playing in each past game so he starts on zero. Games
+    // from today onwards are left alone, so he counts from his first match.
+    const newId = created && created[0] && created[0].id;
+    if (newId) {
+      const today = localToday();
+      const pastRows = fixtures
+        .filter(f => f.date < today || (results[f.id] && results[f.id].published === true))
+        .map(f => ({ fixture_id: f.id, player_id: newId, status: 'no' }));
+      if (pastRows.length) {
+        await sbFetch('knights_availability?on_conflict=fixture_id,player_id', {
+          method: 'POST',
+          headers: { 'Prefer': 'resolution=ignore-duplicates,return=minimal' },
+          body: JSON.stringify(pastRows)
+        });
+        await loadAvailability();
+      }
+    }
 
     document.getElementById('squadName').value = '';
     document.getElementById('squadShirtNumber').value = '';
