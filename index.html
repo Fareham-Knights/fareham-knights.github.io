@@ -576,6 +576,8 @@ let clockStart = null;  // timestamp when clock was last started
 let clockElapsed = 0;   // accumulated ms before last pause
 let clockRunning = false;
 let clockInterval = null;
+let clockHalf = 1;      // 1 or 2. The clock is reset at half time, so this adds the first half's length to goal minutes in the second half
+const HALF_MINUTES = 25;
 let pendingHalfTime = null; // half-time score read from a pasted WhatsApp message, saved as a snapshot with the result
 
 // Player Stats column sort state. Defaults match the previous fixed sort
@@ -722,18 +724,23 @@ async function renderAdminContent(email) {
       <div style="font-size:11px;font-weight:700;letter-spacing:3px;color:var(--gold);margin-bottom:6px;">${icon('live')} LIVE MATCH</div>
       <div style="font-family:'Bebas Neue',sans-serif;font-size:20px;margin-bottom:14px;">${teamConfig.team_name || 'Knights'} vs ${liveF.opponent}</div>
       <div style="text-align:center;margin-bottom:14px;">
-        <div id="matchClock" style="font-family:'Bebas Neue',sans-serif;font-size:48px;color:var(--gold);line-height:1;letter-spacing:2px;">00:00</div>
+        <div id="matchClock" style="font-family:'Bebas Neue',sans-serif;font-size:48px;color:var(--gold);line-height:1;letter-spacing:2px;">${clockDisplay()}</div>
         <div style="display:flex;justify-content:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
-          <button id="clockToggleBtn" onclick="toggleClock()" style="padding:7px 18px;border-radius:8px;border:1px solid rgba(255,255,255,0.4);background:rgba(255,255,255,0.1);color:#fff;font-size:13px;font-weight:600;cursor:pointer;font-family:Inter,sans-serif;">${icon('play')} Start</button>
+          <button id="clockToggleBtn" onclick="toggleClock()" style="padding:7px 18px;border-radius:8px;border:1px solid rgba(255,255,255,0.4);background:rgba(255,255,255,0.1);color:#fff;font-size:13px;font-weight:600;cursor:pointer;font-family:Inter,sans-serif;">${clockRunning ? icon('pause') + ' Pause' : icon('play') + ' Start'}</button>
           <button onclick="skipClock(3)" style="padding:7px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.3);background:rgba(255,255,255,0.08);color:rgba(255,255,255,0.7);font-size:12px;cursor:pointer;font-family:Inter,sans-serif;">+3 min</button>
           <button onclick="skipClock(10)" style="padding:7px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.3);background:rgba(255,255,255,0.08);color:rgba(255,255,255,0.7);font-size:12px;cursor:pointer;font-family:Inter,sans-serif;">+10 min</button>
           <button onclick="resetClock()" style="padding:7px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:none;color:rgba(255,255,255,0.4);font-size:11px;cursor:pointer;font-family:Inter,sans-serif;">Reset</button>
         </div>
+        <div style="display:flex;justify-content:center;gap:6px;margin-top:10px;">
+          <button id="clockHalf1Btn" onclick="setClockHalf(1)" style="${halfBtnStyle(1)}">1st half</button>
+          <button id="clockHalf2Btn" onclick="setClockHalf(2)" style="${halfBtnStyle(2)}">2nd half</button>
+        </div>
+        <div id="clockLiveMinute" style="font-size:11px;color:rgba(255,255,255,0.6);margin-top:6px;">${clockLiveMinuteText()}</div>
         <div style="display:flex;justify-content:center;gap:6px;margin-top:10px;align-items:center;">
           <input type="number" id="clockSetMinuteInput" min="0" max="90" placeholder="min" style="width:56px;padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.3);background:rgba(255,255,255,0.1);color:#fff;font-size:12px;text-align:center;font-family:Inter,sans-serif;">
           <button onclick="setClockMinute()" style="padding:6px 12px;border-radius:6px;border:1px solid rgba(255,255,255,0.3);background:rgba(255,255,255,0.08);color:rgba(255,255,255,0.8);font-size:11px;cursor:pointer;font-family:Inter,sans-serif;">Set clock to this minute</button>
         </div>
-        <div style="font-size:10px;color:rgba(255,255,255,0.35);margin-top:4px;">Been away and the clock's wrong? Type the real minute and tap Set.</div>
+        <div style="font-size:10px;color:rgba(255,255,255,0.35);margin-top:4px;">Been away and the clock's wrong? Type the real match minute (e.g. 32 in the second half) and tap Set.</div>
       </div>
       <div style="display:flex;align-items:center;justify-content:center;gap:16px;margin-bottom:16px;">
         <div style="text-align:center;">
@@ -3435,8 +3442,31 @@ function clockTotalMs() {
   return clockElapsed + (clockRunning ? Date.now() - clockStart : 0);
 }
 
+// Match minute used for goals. The clock itself is reset at half time, so in
+// the second half the first half's length is added on (minute 1 of the second
+// half is match minute 26).
 function clockMinute() {
-  return Math.min(Math.floor(clockTotalMs() / 60000) + 1, 50);
+  const offset = clockHalf === 2 ? HALF_MINUTES : 0;
+  return Math.min(Math.floor(clockTotalMs() / 60000) + 1 + offset, 50);
+}
+
+function halfBtnStyle(n) {
+  const on = clockHalf === n;
+  return 'padding:5px 14px;border-radius:999px;font-size:12px;font-weight:600;cursor:pointer;font-family:Inter,sans-serif;' +
+    (on ? 'border:1px solid var(--gold);background:var(--gold);color:var(--ink);'
+        : 'border:1px solid rgba(255,255,255,0.3);background:none;color:rgba(255,255,255,0.6);');
+}
+
+function clockLiveMinuteText() {
+  return clockRunning
+    ? (clockHalf === 2 ? '2nd half' : '1st half') + ' · goals will be logged at ' + clockMinute() + "'"
+    : 'Clock paused · goal minute comes from the dropdown';
+}
+
+function setClockHalf(n) {
+  clockHalf = n;
+  updateClockDisplay();
+  showToast(n === 2 ? '2nd half: goals now log from minute ' + (HALF_MINUTES + 1) : '1st half: goals log from minute 1');
 }
 
 function clockDisplay() {
@@ -3447,6 +3477,8 @@ function clockDisplay() {
 }
 
 async function goLiveFromFixture(fixtureId) {
+  // A new match always starts on a fresh first-half clock.
+  clockHalf = 1; clockElapsed = 0; clockStart = null; clockRunning = false; clearInterval(clockInterval);
   try {
     await sbFetch('knights_match_results', {
       method: 'POST',
@@ -3463,6 +3495,11 @@ function updateClockDisplay() {
   if (el) el.textContent = clockDisplay();
   const btn = document.getElementById('clockToggleBtn');
   if (btn) btn.innerHTML = (clockRunning ? icon('pause') : icon('play')) + (clockRunning ? ' Pause' : ' Start');
+  const h1 = document.getElementById('clockHalf1Btn'), h2 = document.getElementById('clockHalf2Btn');
+  if (h1) h1.setAttribute('style', halfBtnStyle(1));
+  if (h2) h2.setAttribute('style', halfBtnStyle(2));
+  const lm = document.getElementById('clockLiveMinute');
+  if (lm) lm.textContent = clockLiveMinuteText();
   const hint = document.getElementById('clockMinuteHint');
   if (hint) {
     hint.textContent = clockRunning
@@ -3490,10 +3527,18 @@ function skipClock(minutes) {
 }
 
 function resetClock() {
+  // Resetting after a good chunk of the first half is the half-time reset:
+  // move on to the second half so goal minutes carry on from 26. The 2nd half
+  // button above can flip it back if the reset was just a correction.
+  const wasFirstHalfPlayed = clockHalf === 1 && clockTotalMs() >= 15 * 60000;
   clockElapsed = 0;
   clockStart = null;
   clockRunning = false;
   clearInterval(clockInterval);
+  if (wasFirstHalfPlayed) {
+    clockHalf = 2;
+    showToast('Half time: now the 2nd half, goals log from minute ' + (HALF_MINUTES + 1));
+  }
   updateClockDisplay();
 }
 
@@ -3507,7 +3552,8 @@ function setClockMinute() {
   if (!input) return;
   const minutes = parseInt(input.value);
   if (isNaN(minutes) || minutes < 0) { showToast('Enter a valid minute', true); return; }
-  clockElapsed = minutes * 60000;
+  // The typed number is the real match minute; in the second half the clock counts from 0 again.
+  clockElapsed = Math.max(0, minutes - (clockHalf === 2 ? HALF_MINUTES : 0)) * 60000;
   if (clockRunning) clockStart = Date.now();
   updateClockDisplay();
   input.value = '';
